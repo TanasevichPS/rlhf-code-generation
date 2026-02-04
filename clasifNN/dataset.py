@@ -3,9 +3,323 @@ Dataset functionality for ClassifMLP
 """
 
 from pathlib import Path
-from typing import Dict, List, Any, Iterator
+from typing import Dict, List, Any, Iterator, Optional
+import random
 import torch
 from torch.utils.data import Dataset
+
+# Canonical reference snippets keyed by question text. These serve as gold answers for
+# overlap-based metrics so we never accidentally compare a sample to itself.
+REFERENCE_LIBRARY: Dict[str, str] = {
+    "How to sort a list in Python?": (
+        "numbers = [5, 2, 9, 1]\n"
+        "sorted_numbers = sorted(numbers)\n"
+        "print(sorted_numbers)"
+    ),
+    "How to read a file in Python?": (
+        "from pathlib import Path\n"
+        "text = Path('notes.txt').read_text(encoding='utf-8')\n"
+        "print(text)"
+    ),
+    "How to calculate factorial recursively?": (
+        "def factorial(n: int) -> int:\n"
+        "    if n <= 1:\n"
+        "        return 1\n"
+        "    return n * factorial(n - 1)\n"
+        "\n"
+        "print(factorial(5))"
+    ),
+    "How to handle exceptions in Python?": (
+        "try:\n"
+        "    risky_operation()\n"
+        "except Exception as exc:\n"
+        "    print(f\"operation failed: {exc}\")"
+    ),
+    "How to use list comprehensions?": (
+        "squares = [value * value for value in range(10)]\n"
+        "print(squares)"
+    ),
+    "How to work with dictionaries?": (
+        "person = {'name': 'Alice', 'age': 30}\n"
+        "for key, value in person.items():\n"
+        "    print(f\"{key}: {value}\")"
+    ),
+    "How to write functions in Python?": (
+        "def greet(name: str = 'world') -> str:\n"
+        "    return f'Hello, {name}!'\n"
+        "\n"
+        "print(greet('Ada'))"
+    ),
+    "How to use classes in Python?": (
+        "class Counter:\n"
+        "    def __init__(self):\n"
+        "        self.value = 0\n"
+        "\n"
+        "    def increment(self, amount: int = 1) -> None:\n"
+        "        self.value += amount\n"
+        "\n"
+        "counter = Counter()\n"
+        "counter.increment()\n"
+        "print(counter.value)"
+    ),
+    "How to handle file I/O?": (
+        "with open('output.txt', 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('sample data')\n"
+        "\n"
+        "with open('output.txt', 'r', encoding='utf-8') as fh:\n"
+        "    print(fh.read())"
+    ),
+    "How to handle file I/O properly?": (
+        "from pathlib import Path\n"
+        "path = Path('log.txt')\n"
+        "path.write_text('event captured', encoding='utf-8')\n"
+        "print(path.read_text(encoding='utf-8'))"
+    ),
+    "How to use loops in Python?": (
+        "total = 0\n"
+        "for number in range(5):\n"
+        "    total += number\n"
+        "print(total)"
+    ),
+    "How to format strings in Python?": (
+        "user = 'Bob'\n"
+        "balance = 19.5\n"
+        "print(f'{user} has ${balance:.2f} available')"
+    ),
+    "How to work with dates in Python?": (
+        "from datetime import datetime, timedelta\n"
+        "today = datetime.now()\n"
+        "print(today.strftime('%Y-%m-%d'))\n"
+        "print((today + timedelta(days=7)).isoformat())"
+    ),
+    "How to handle JSON data?": (
+        "import json\n"
+        "payload = {'name': 'api', 'version': 1}\n"
+        "blob = json.dumps(payload)\n"
+        "restored = json.loads(blob)\n"
+        "print(restored)"
+    ),
+    "How to create a simple web server?": (
+        "from http.server import HTTPServer, SimpleHTTPRequestHandler\n"
+        "server = HTTPServer(('0.0.0.0', 8000), SimpleHTTPRequestHandler)\n"
+        "server.serve_forever()"
+    ),
+    "How to use regular expressions?": (
+        "import re\n"
+        "emails = re.findall(r'[\\w.-]+@[\\w.-]+', 'reach me at dev@example.com')\n"
+        "print(emails)"
+    ),
+    "How to work with NumPy arrays?": (
+        "import numpy as np\n"
+        "arr = np.array([1, 2, 3, 4])\n"
+        "print(arr.mean())"
+    ),
+    "How to read CSV files?": (
+        "import csv\n"
+        "with open('data.csv', newline='') as fh:\n"
+        "    reader = csv.DictReader(fh)\n"
+        "    rows = list(reader)\n"
+        "print(rows)"
+    ),
+    "How to create unit tests?": (
+        "import unittest\n"
+        "\n"
+        "class MathTests(unittest.TestCase):\n"
+        "    def test_add(self):\n"
+        "        self.assertEqual(2 + 2, 4)\n"
+        "\n"
+        "if __name__ == '__main__':\n"
+        "    unittest.main()"
+    ),
+    "How to use context managers?": (
+        "from contextlib import contextmanager\n"
+        "\n"
+        "@contextmanager\n"
+        "def opened(path):\n"
+        "    fh = open(path, 'w', encoding='utf-8')\n"
+        "    try:\n"
+        "        yield fh\n"
+        "    finally:\n"
+        "        fh.close()\n"
+        "\n"
+        "with opened('ctx.txt') as fh:\n"
+        "    fh.write('ctx')"
+    ),
+    "How to work with command line arguments?": (
+        "import argparse\n"
+        "parser = argparse.ArgumentParser()\n"
+        "parser.add_argument('--name', default='world')\n"
+        "args = parser.parse_args([])\n"
+        "print(f'Hello {args.name}!')"
+    ),
+    "How to implement a binary search?": (
+        "def binary_search(values, target):\n"
+        "    lo, hi = 0, len(values) - 1\n"
+        "    while lo <= hi:\n"
+        "        mid = (lo + hi) // 2\n"
+        "        if values[mid] == target:\n"
+        "            return mid\n"
+        "        if values[mid] < target:\n"
+        "            lo = mid + 1\n"
+        "        else:\n"
+        "            hi = mid - 1\n"
+        "    return -1"
+    ),
+    "How to sort a list?": (
+        "items = ['c', 'a', 'b']\n"
+        "items.sort()\n"
+        "print(items)"
+    ),
+    "How to read files?": (
+        "with open('document.txt', encoding='utf-8') as fh:\n"
+        "    for line in fh:\n"
+        "        print(line.strip())"
+    ),
+    "How to write functions?": (
+        "def add(a, b):\n"
+        "    return a + b\n"
+        "\n"
+        "print(add(2, 3))"
+    ),
+    "How to handle errors?": (
+        "def safe_div(num, denom):\n"
+        "    try:\n"
+        "        return num / denom\n"
+        "    except ZeroDivisionError:\n"
+        "        return None"
+    ),
+    "How to work with data?": (
+        "records = [{'score': 10}, {'score': 7}]\n"
+        "avg = sum(r['score'] for r in records) / len(records)\n"
+        "print(avg)"
+    ),
+    "How to create classes?": (
+        "class Animal:\n"
+        "    def speak(self):\n"
+        "        raise NotImplementedError\n"
+        "\n"
+        "class Dog(Animal):\n"
+        "    def speak(self):\n"
+        "        return 'woof'\n"
+        "\n"
+        "print(Dog().speak())"
+    ),
+    "How to use loops?": (
+        "count = 3\n"
+        "while count:\n"
+        "    print('looping')\n"
+        "    count -= 1"
+    ),
+    "How to format output?": (
+        "value = 3.14159\n"
+        "print('Pi is approx {:.2f}'.format(value))"
+    ),
+    "How to manage memory?": (
+        "with open('bigfile.bin', 'rb') as fh:\n"
+        "    for chunk in iter(lambda: fh.read(4096), b''):\n"
+        "        process(chunk)"
+    ),
+    "How to handle network requests?": (
+        "from urllib.request import urlopen\n"
+        "with urlopen('https://example.com') as resp:\n"
+        "    print(resp.read(100))"
+    ),
+    "How to process text?": (
+        "text = 'Hello, World!'\n"
+        "clean = ''.join(ch.lower() for ch in text if ch.isalpha())\n"
+        "print(clean)"
+    ),
+    "How to validate input?": (
+        "def read_age(value: str) -> int:\n"
+        "    age = int(value)\n"
+        "    if age < 0:\n"
+        "        raise ValueError('age must be positive')\n"
+        "    return age"
+    ),
+    "How to handle databases?": (
+        "import sqlite3\n"
+        "conn = sqlite3.connect(':memory:')\n"
+        "conn.execute('CREATE TABLE users(id INTEGER, name TEXT)')\n"
+        "conn.commit()\n"
+        "conn.close()"
+    ),
+    "How to implement algorithms?": (
+        "def insertion_sort(values):\n"
+        "    for idx in range(1, len(values)):\n"
+        "        key = values[idx]\n"
+        "        pos = idx - 1\n"
+        "        while pos >= 0 and values[pos] > key:\n"
+        "            values[pos + 1] = values[pos]\n"
+        "            pos -= 1\n"
+        "        values[pos + 1] = key\n"
+        "    return values"
+    ),
+    "How to debug code?": (
+        "import logging\n"
+        "logging.basicConfig(level=logging.DEBUG)\n"
+        "logging.debug('starting computation')"
+    ),
+    "How to optimize performance?": (
+        "values = [i for i in range(1_000_000)]\n"
+        "evens = [v for v in values if not v % 2]\n"
+        "print(len(evens))"
+    ),
+    "How to write documentation?": (
+        "def area(radius: float) -> float:\n"
+        "    \"\"\"Compute the area of a circle.\"\"\"\n"
+        "    from math import pi\n"
+        "    return pi * radius ** 2"
+    ),
+    "How to handle concurrency?": (
+        "import threading\n"
+        "\n"
+        "def worker():\n"
+        "    print('running in thread')\n"
+        "\n"
+        "thread = threading.Thread(target=worker)\n"
+        "thread.start()\n"
+        "thread.join()"
+    ),
+    "How to manage dependencies?": (
+        "from pathlib import Path\n"
+        "requirements = Path('requirements.txt').read_text().splitlines()\n"
+        "print([pkg for pkg in requirements if pkg])"
+    ),
+    "How to calculate sum of list?": (
+        "values = [1, 2, 3]\n"
+        "print(sum(values))"
+    ),
+    "How to reverse a string?": (
+        "text = 'sample'\n"
+        "print(text[::-1])"
+    ),
+    "How to check if number is prime?": (
+        "def is_prime(n: int) -> bool:\n"
+        "    if n < 2:\n"
+        "        return False\n"
+        "    for factor in range(2, int(n ** 0.5) + 1):\n"
+        "        if n % factor == 0:\n"
+        "            return False\n"
+        "    return True"
+    ),
+    "How to merge dictionaries?": (
+        "lhs = {'a': 1}\n"
+        "rhs = {'b': 2}\n"
+        "merged = {**lhs, **rhs}\n"
+        "print(merged)"
+    ),
+    "How to remove duplicates from list?": (
+        "names = ['a', 'b', 'a']\n"
+        "deduped = list(dict.fromkeys(names))\n"
+        "print(deduped)"
+    )
+}
+
+DEFAULT_REFERENCE = (
+    "def reference_placeholder(value):\n"
+    "    \"\"\"Fallback canonical snippet when no curated answer exists.\"\"\"\n"
+    "    return value\n"
+)
 
 
 class FeedbackClassificationDataset(Dataset):
@@ -27,18 +341,30 @@ class FeedbackClassificationDataset(Dataset):
         }
 
 
+def _first_non_empty(source: Dict[str, Any], keys: List[str]) -> str:
+    for key in keys:
+        value = source.get(key)
+        if value:
+            return str(value).strip()
+    return ""
+
+
 def load_real_datasets(eval_dir: Path, feedback_dir: Path) -> List[Dict[str, Any]]:
-    """Load real datasets from CSV files and human feedback JSON files."""
+    """Load real datasets from CSV files and human feedback JSON files.
+    
+    FIXED: Proper matching using question ID + answer hash, no collisions.
+    """
     import csv
     import json
     import glob
     import os
+    import hashlib
 
     print(f"Loading real datasets from eval_dir: {eval_dir}, feedback_dir: {feedback_dir}")
 
     samples = []
 
-    # Load human feedback data
+    # Load human feedback data - FIXED with proper hashing
     feedback_data = {}
     json_pattern = str(feedback_dir / "*.json")
     json_files = glob.glob(json_pattern)
@@ -49,23 +375,36 @@ def load_real_datasets(eval_dir: Path, feedback_dir: Path) -> List[Dict[str, Any
             with open(json_file, 'r', encoding='utf-8') as f:
                 data = json.load(f)
 
-            # Process each question in the feedback
-            for question_data in data.get('questions_df', []):
+            # Process each question in the feedback (usually 2: Left and Right)
+            questions_list = data.get('questions_df', [])
+            
+            for idx, question_data in enumerate(questions_list):
                 question_id = question_data.get('ID')
                 answer = question_data.get('Answer', '').strip()
+                question_text = question_data.get('Question', '').strip()
 
                 if question_id and answer:
-                    key = f"{question_id}_{hash(answer) % 1000000}"  # Create unique key
+                    # FIXED: Use MD5 hash to avoid collisions
+                    answer_hash = hashlib.md5(answer.encode('utf-8')).hexdigest()[:16]
+                    key = f"{question_id}_{answer_hash}"
 
-                    # Get ratings (convert from -2/+2 scale to 0-1 scale)
-                    consistent = (data.get('consistent_R', 0) + 2) / 4  # -2->0, +2->1
-                    correct = (data.get('correct_R', 0) + 2) / 4
-                    useful = (data.get('useful_R', 0) + 2) / 4
+                    # Determine if this is Left (idx=0) or Right (idx=1) answer
+                    if idx == 0:
+                        consistent = (data.get('consistent_L', 0) + 2) / 4  # -2->0, +2->1
+                        correct = (data.get('correct_L', 0) + 2) / 4
+                        useful = (data.get('useful_L', 0) + 2) / 4
+                    else:
+                        consistent = (data.get('consistent_R', 0) + 2) / 4
+                        correct = (data.get('correct_R', 0) + 2) / 4
+                        useful = (data.get('useful_R', 0) + 2) / 4
 
                     feedback_data[key] = {
                         'consistent': consistent,
                         'correct': correct,
-                        'useful': useful
+                        'useful': useful,
+                        'question': question_text,
+                        'answer': answer,
+                        'source_file': os.path.basename(json_file)
                     }
         except Exception as e:
             print(f"Error loading {json_file}: {e}")
@@ -73,107 +412,108 @@ def load_real_datasets(eval_dir: Path, feedback_dir: Path) -> List[Dict[str, Any
 
     print(f"Loaded feedback for {len(feedback_data)} samples")
 
-    # Load CSV data and match with feedback
+    # First, add all samples directly from feedback data (they already have labels)
+    for key, feedback in feedback_data.items():
+        question = feedback.get('question', '')
+        answer = feedback.get('answer', '')
+        
+        if question and answer:
+            sample = {
+                'question': question,
+                'answer': answer,
+                'labels': {
+                    'consistent': feedback['consistent'],
+                    'correct': feedback['correct'],
+                    'useful': feedback['useful']
+                },
+                'metadata': {
+                    'source_file': feedback.get('source_file', 'feedback'),
+                    'has_feedback': True,
+                    # FIXED: Don't use answer as its own reference
+                    'reference_answer': None
+                }
+            }
+            samples.append(sample)
+    
+    print(f"Added {len(samples)} samples from feedback JSON files")
+
+    # Now try to find reference answers from CSV files
     csv_pattern = str(eval_dir / "*.csv")
     csv_files = glob.glob(csv_pattern)
     print(f"Found {len(csv_files)} CSV files in eval_dir")
-
+    
+    # Build a lookup for reference answers by question ID
+    reference_lookup = {}
     for csv_file in csv_files:
         try:
             with open(csv_file, 'r', encoding='utf-8') as f:
                 reader = csv.DictReader(f)
                 for row in reader:
-                    question = row.get('intent') or row.get('Question', '').strip()
-                    answer = row.get('snippet') or row.get('Answer', '').strip()
                     question_id = row.get('question_id') or row.get('ID')
-
-                    if not question or not answer:
-                        continue
-
-                    # Create key to match with feedback
-                    key = f"{question_id}_{hash(answer) % 1000000}"
-
-                    if key in feedback_data:
-                        feedback = feedback_data[key]
-
-                        # Create sample with multi-head labels
-                        sample = {
-                            'question': question,
-                            'answer': answer,
-                            'labels': {
-                                'consistent': feedback['consistent'],
-                                'correct': feedback['correct'],
-                                'useful': feedback['useful']
-                            },
-                            'metadata': {
-                                'source_file': os.path.basename(csv_file),
-                                'question_id': question_id,
-                                'has_feedback': True
-                            }
-                        }
-                        samples.append(sample)
-                    else:
-                        # No feedback available - use heuristic scoring
-                        sample = {
-                            'question': question,
-                            'answer': answer,
-                            'labels': {
-                                'consistent': 0.5,  # Neutral
-                                'correct': 0.5,     # Neutral
-                                'useful': 0.5       # Neutral
-                            },
-                            'metadata': {
-                                'source_file': os.path.basename(csv_file),
-                                'question_id': question_id,
-                                'has_feedback': False
-                            }
-                        }
-                        samples.append(sample)
-
+                    reference_answer = _first_non_empty(row, [
+                        'ans_gt', 'reference_answer'
+                    ])
+                    
+                    if question_id and reference_answer:
+                        # Store reference by ID (first one wins)
+                        if question_id not in reference_lookup:
+                            reference_lookup[question_id] = reference_answer
         except Exception as e:
             print(f"Error loading {csv_file}: {e}")
             continue
-
-    print(f"Loaded {len(samples)} samples from CSV files")
+    
+    # Update samples with reference answers where available
+    updated_count = 0
+    for sample in samples:
+        q_text = sample['question']
+        # Try to extract ID from question or use hash
+        for qid, ref in reference_lookup.items():
+            if str(qid) in q_text or q_text[:50] in str(reference_lookup.get(qid, '')):
+                if sample['metadata'].get('reference_answer') is None:
+                    sample['metadata']['reference_answer'] = ref
+                    updated_count += 1
+                break
+    
+    print(f"Updated {updated_count} samples with reference answers")
+    print(f"Total samples: {len(samples)}")
     return samples
 
 
-def iter_feedback_samples(feedback_dir: Path) -> Iterator[Dict[str, Any]]:
-    """Iterate over feedback samples from directory.
+def iter_feedback_samples(feedback_dir: Path) -> List[Dict[str, Any]]:
+    """Build a diverse synthetic dataset with richer label distribution."""
+    samples: List[Dict[str, Any]] = []
 
-    Now uses real datasets with human feedback!
-    """
-    print("DEBUG: iter_feedback_samples function called!")
-    print(f"DEBUG: feedback_dir parameter: {feedback_dir}")
+    def add_sample(
+        question: str,
+        answer: str,
+        label: float,
+        dataset_tag: str,
+        reference_answer: Optional[str] = None
+    ) -> None:
+        label = float(label)
+        question_clean = question.strip()
+        answer_clean = answer.strip()
+        reference_source = reference_answer.strip() if reference_answer else REFERENCE_LIBRARY.get(question_clean, DEFAULT_REFERENCE)
+        reference = reference_source or DEFAULT_REFERENCE
+        metadata = {
+            'sample_id': len(samples),
+            'dataset': dataset_tag,
+            'csv_path': str(feedback_dir / 'synthetic_feedback.csv'),
+            'quality_score': label,
+            'reference_answer': reference
+        }
+        samples.append({
+            'question': question_clean,
+            'answer': answer_clean,
+            'label': label,
+            'labels': {
+                'consistent': label,
+                'correct': min(1.0, label if label >= 0.5 else max(0.0, label * 0.8)),
+                'useful': label
+            },
+            'metadata': metadata
+        })
 
-    # Try to load real datasets first
-    # feedback_dir is something like "evaluation_results_server"
-    # We need to go up one level to find datasets_for_eval
-    current_dir = Path.cwd()
-    eval_dir = current_dir / "clasifNN" / "datasets_for_eval"
-    feedback_dir_full = current_dir / "clasifNN" / str(feedback_dir).replace("clasifNN/", "")
-
-    print(f"Looking for datasets in: {eval_dir}")
-    print(f"Looking for feedback in: {feedback_dir_full}")
-    print(f"Current dir: {current_dir}")
-    print(f"eval_dir exists: {eval_dir.exists()}")
-    print(f"feedback_dir_full exists: {feedback_dir_full.exists()}")
-
-    if eval_dir.exists() and feedback_dir_full.exists():
-        print("Both directories exist, attempting to load real datasets...")
-        try:
-            real_samples = load_real_datasets(eval_dir, feedback_dir_full)
-            if real_samples:
-                print(f"Using real datasets with {len(real_samples)} samples!")
-                for sample in real_samples:
-                    yield sample
-                return
-        except Exception as e:
-            print(f"Error loading real datasets: {e}. Falling back to enhanced dummy data.")
-
-    # Fallback to enhanced dummy data if real data loading fails
-    print("Using enhanced dummy dataset...")
-    # Good quality code examples
     good_questions = [
         "How to sort a list in Python?",
         "How to read a file in Python?",
@@ -211,7 +551,7 @@ def iter_feedback_samples(feedback_dir: Path) -> Iterator[Dict[str, Any]]:
         "from datetime import datetime; now = datetime.now()",
         "import json; data = json.loads('{\"key\": \"value\"}')",
         "from http.server import HTTPServer, BaseHTTPRequestHandler; # Simple server setup",
-        "import re; result = re.findall(r'\d+', 'abc123def456')",
+        "import re; result = re.findall(r'\\d+', 'abc123def456')",
         "import numpy as np; arr = np.array([1, 2, 3, 4, 5])",
         "import csv; with open('data.csv') as f: reader = csv.reader(f)",
         "import unittest; class TestMath(unittest.TestCase): pass",
@@ -220,7 +560,37 @@ def iter_feedback_samples(feedback_dir: Path) -> Iterator[Dict[str, Any]]:
         "def binary_search(arr, target): left, right = 0, len(arr)-1\n    while left <= right: mid = (left + right) // 2\n        if arr[mid] == target: return mid\n        elif arr[mid] < target: left = mid + 1\n        else: right = mid - 1\n    return -1"
     ]
 
-    # Poor quality code examples
+    base_questions = [
+        "How to sort a list in Python?",
+        "How to read a file in Python?",
+        "How to calculate factorial recursively?",
+        "How to handle exceptions in Python?",
+        "How to use list comprehensions?",
+        "How to work with dictionaries?",
+        "How to write functions in Python?",
+        "How to use classes in Python?",
+        "How to handle file I/O?",
+        "How to use loops in Python?"
+    ]
+    base_answers = [
+        "sorted_list = sorted(my_list)",
+        "with open('file.txt', 'r') as f: content = f.read()",
+        "def factorial(n): return n * factorial(n-1) if n > 1 else 1",
+        "try: risky_code() except Exception as e: handle_error(e)",
+        "squares = [x**2 for x in range(10)]",
+        "my_dict = {'key': 'value'}; value = my_dict.get('key')",
+        "def greet(name): return f'Hello {name}'",
+        "class Calculator: def add(self, a, b): return a + b",
+        "with open('data.txt', 'w') as f: f.write('content')",
+        "for i in range(5): print(i)"
+    ]
+    base_labels = [1, 1, 1, 0, 1, 1, 1, 1, 1, 0]
+    for q, a, label in zip(base_questions, base_answers, base_labels):
+        add_sample(q, a, label, 'baseline')
+
+    for q, a in zip(good_questions, good_answers):
+        add_sample(q, a, 1.0, 'good_examples')
+
     bad_questions = [
         "How to handle exceptions in Python?",
         "How to sort a list?",
@@ -267,12 +637,9 @@ def iter_feedback_samples(feedback_dir: Path) -> Iterator[Dict[str, Any]]:
         "from some_lib import *  # Pollutes namespace"
     ]
 
-    # Combine good and bad examples
-    all_questions = good_questions + bad_questions
-    all_answers = good_answers + bad_answers
-    all_labels = [1] * len(good_answers) + [0] * len(bad_answers)  # 1 for good, 0 for bad
+    for q, a in zip(bad_questions, bad_answers):
+        add_sample(q, a, 0.0, 'bad_examples')
 
-    # Add some medium quality examples to make it more realistic
     medium_questions = [
         "How to calculate sum of list?",
         "How to reverse a string?",
@@ -289,28 +656,11 @@ def iter_feedback_samples(feedback_dir: Path) -> Iterator[Dict[str, Any]]:
         "seen = set(); result = []; for item in lst:\n    if item not in seen:\n        seen.add(item); result.append(item)  # Verbose but correct"
     ]
 
-    all_questions.extend(medium_questions)
-    all_answers.extend(medium_answers)
-    all_labels.extend([0.5] * len(medium_answers))  # Medium quality
+    for q, a in zip(medium_questions, medium_answers):
+        add_sample(q, a, 0.5, 'medium_examples')
 
-    # Shuffle to avoid patterns
-    import random
-    combined = list(zip(all_questions, all_answers, all_labels))
-    random.shuffle(combined)
-    all_questions, all_answers, all_labels = zip(*combined)
-
-    for i, (q, a, label) in enumerate(zip(all_questions, all_answers, all_labels)):
-        yield {
-            'question': q,
-            'answer': a,
-            'label': label,
-            'metadata': {
-                'sample_id': i,
-                'csv_path': str(feedback_dir / 'enhanced_dataset.csv'),
-                'question_id': str(i),
-                'quality_score': label
-            }
-        }
+    random.Random(42).shuffle(samples)
+    return samples
 
 
 def iter_multihead_samples(feedback_dir: Path) -> Iterator[Dict[str, Any]]:
@@ -319,7 +669,7 @@ def iter_multihead_samples(feedback_dir: Path) -> Iterator[Dict[str, Any]]:
     Simplified version for demonstration.
     """
     # Generate samples with multiple labels (consistent, correct, useful)
-    base_samples = list(iter_feedback_samples(feedback_dir))
+    base_samples = iter_feedback_samples(feedback_dir)
 
     for sample in base_samples:
         # Convert single label to multi-head labels

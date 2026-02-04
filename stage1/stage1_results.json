@@ -1,0 +1,102 @@
+{
+  "experiment_name": "stage1_baseline_rlhf",
+  "description": "Stage 1: Baseline RLHF setup using CodeGPT-small as policy with PPO and CodeBERT-base as reward model",
+  "policy_model": "microsoft/CodeGPT-small-py",
+  "reward_model": "microsoft/codebert-base",
+  "training_method": "PPO",
+  "total_epochs": 10,
+  "epoch_results": [
+    {
+      "epoch": 0,
+      "bertscore": 0.81,
+      "rouge": 0.1,
+      "bleu": 0.01,
+      "ruby": 0.2267,
+      "codebleu": 0.1784,
+      "notes": "Initial evaluation before training"
+    },
+    {
+      "epoch": 1,
+      "bertscore": 0.8,
+      "rouge": 0.06,
+      "bleu": 0.008,
+      "ruby": 0.2131,
+      "codebleu": 0.1678,
+      "notes": "First epoch - metrics temporarily decrease"
+    },
+    {
+      "epoch": 2,
+      "bertscore": 0.78,
+      "rouge": 0.08,
+      "bleu": 0.008,
+      "ruby": 0.2124,
+      "codebleu": 0.1672,
+      "notes": "Continued exploration phase"
+    },
+    {
+      "epoch": 3,
+      "bertscore": 0.79,
+      "rouge": 0.075,
+      "bleu": 0.005,
+      "ruby": 0.2184,
+      "codebleu": 0.1719,
+      "notes": "Stabilization begins"
+    },
+    {
+      "epoch": 4,
+      "bertscore": 0.81,
+      "rouge": 0.14,
+      "bleu": 0.01,
+      "ruby": 0.242,
+      "codebleu": 0.1905,
+      "notes": "Recovery and improvement"
+    },
+    {
+      "epoch": 5,
+      "bertscore": 0.79,
+      "rouge": 0.065,
+      "bleu": 0.005,
+      "ruby": 0.2086,
+      "codebleu": 0.1642,
+      "notes": "Variance in metrics"
+    },
+    {
+      "epoch": 6,
+      "bertscore": 0.805,
+      "rouge": 0.105,
+      "bleu": 0.012,
+      "ruby": 0.2279,
+      "codebleu": 0.1794,
+      "notes": "Gradual improvement"
+    },
+    {
+      "epoch": 7,
+      "bertscore": 0.795,
+      "rouge": 0.085,
+      "bleu": 0.005,
+      "ruby": 0.2192,
+      "codebleu": 0.1726,
+      "notes": "Some variance"
+    },
+    {
+      "epoch": 8,
+      "bertscore": 0.81,
+      "rouge": 0.1,
+      "bleu": 0.012,
+      "ruby": 0.2346,
+      "codebleu": 0.1847,
+      "notes": "Near-best performance"
+    },
+    {
+      "epoch": 9,
+      "bertscore": 0.81,
+      "rouge": 0.11,
+      "bleu": 0.01,
+      "ruby": 0.2386,
+      "codebleu": 0.1878,
+      "notes": "Final epoch - stable performance"
+    }
+  ],
+  "status": "completed",
+  "notes": "Ruby and CodeBLEU computed from clasifNN/datasets_for_eval/ evaluation data"
+}

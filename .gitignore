@@ -1,4 +1,6 @@
+# ===========================================
 # Python
+# ===========================================
 __pycache__/
 *.py[cod]
 *$py.class
@@ -22,13 +24,17 @@ wheels/
 MANIFEST
 *.pyc
 
+# ===========================================
 # Virtual Environment
+# ===========================================
 venv/
 ENV/
 env/
-.venv
+.venv/
 
+# ===========================================
 # IDE
+# ===========================================
 .vscode/
 .idea/
 *.swp
@@ -36,56 +42,136 @@ env/
 *~
 .DS_Store
 
-# Project specific
-modern_outputs/
-synthetic_data/
-evaluation_results_server/
-*.log
-*.csv
-*.json
-!requirements.txt
+# ===========================================
+# Images
+# ===========================================
+*.png
+*.svg
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+*.ico
+*.webp
 
-# Exclude large CoNaLa files (too big for GitHub)
-conala-corpus/conala-mined.jsonl
-conala-corpus/*.parquet
-conala-corpus/*.json
-
+# ===========================================
 # Models and checkpoints
-checkpoints/
-models/
+# ===========================================
 *.pt
 *.pth
 *.bin
 *.safetensors
+*.onnx
+*.h5
+*.keras
+checkpoints/
+checkpoint-*/
+models/
 
-# Data
-datasets/
-data/
-!conala-corpus/
-
+# ===========================================
 # Logs
+# ===========================================
+*.log
 wandb/
 logs/
 tensorboard/
+mlruns/
 
-# Coverage
+# ===========================================
+# Data files (CSV, large JSON)
+# ===========================================
+*.csv
+
+# ===========================================
+# Output and artifacts directories
+# ===========================================
+modern_outputs/
+synthetic_data/
+evaluation_results_server/
+outputs/
+output/
+results/
+artifacts/
+
+# Stage-specific outputs
+stage_2A/artifacts/
+stage_2A/outputs/
+stage3/modern_rlhf_outputs/
+stage3/modern_rlhf_outputs_resume/
+stage3/outputs/
+stage1/output/
+clasifNN/improved_artifacts/*.csv
+clasifNN/results/
+clasifLLM/v2/artifacts/
+clasifLLM/v3/artifacts/
+
+# ===========================================
+# Datasets (large files)
+# ===========================================
+datasets/
+data/
+datasets_for_training/
+clasifNN/datasets_for_eval/
+
+# CoNaLa large files (keep only .jsonl)
+conala-corpus/conala-mined.jsonl
+conala-corpus/*.parquet
+conala-corpus/*.json
+
+# ===========================================
+# Temporary and cache
+# ===========================================
+tmp/
+temp/
+*.tmp
+.cache/
+*.cache
+
+# ===========================================
+# Coverage and testing
+# ===========================================
 htmlcov/
 .coverage
 .pytest_cache/
+.tox/
+.nox/
 
+# ===========================================
 # Jupyter
+# ===========================================
 .ipynb_checkpoints/
+*.ipynb
 
-# Environment
+# ===========================================
+# Environment variables
+# ===========================================
 .env
 .env.local
+.env.*.local
 
+# ===========================================
 # Windows
+# ===========================================
 Thumbs.db
 ehthumbs.db
 Desktop.ini
 
-# Temporary
-tmp/
-temp/
-*.tmp
+# ===========================================
+# Misc folders to ignore
+# ===========================================
+щдв/
+.cursor/
+
+# ===========================================
+# Cache and result JSON files
+# ===========================================
+*_cache.json
+human_validation_results.json
+clasifNN/improved_artifacts/training_history*.json
+
+# ===========================================
+# Keep these files (override ignore rules)
+# ===========================================
+!requirements.txt
+!conala-corpus/conala-train.jsonl
+!conala-corpus/conala-test.jsonl

@@ -18,12 +18,14 @@ import argparse
 
 
 def main():
-    parser = argparse.ArgumentParser(description="ClassifMLP - Improved Training")
+    parser = argparse.ArgumentParser(description="ClassifMLP - Training (Original Overfitting Version)")
 
     # Core parameters
     parser.add_argument("--device", type=str, default="cuda" if __import__('torch').cuda.is_available() else "cpu")
     parser.add_argument("--feedback-dir", type=str, default="evaluation_results_server")
-    parser.add_argument("--output-dir", type=str, default="clasifNN/results")
+    parser.add_argument("--output-dir", type=str, default="clasifNN/improved_artifacts")
+    parser.add_argument("--dataset-dir", type=str, default="clasifNN/datasets_for_eval",
+                        help="Path to origin dataset used for canonical references")
 
     # Anti-overfitting parameters
     parser.add_argument("--batch-size", type=int, default=16, help="Stable batch size")
@@ -31,29 +33,32 @@ def main():
     parser.add_argument("--learning-rate", type=float, default=1e-5, help="Low LR for stability")
     parser.add_argument("--weight-decay", type=float, default=1e-3, help="L2 regularization")
     parser.add_argument("--dropout", type=float, default=0.4, help="High dropout for regularization")
-    parser.add_argument("--patience", type=int, default=5, help="Early stopping patience")
+    parser.add_argument("--patience", type=int, default=3, help="Early stopping patience")
     parser.add_argument("--hidden-dim", type=int, default=512, help="Reduced model complexity")
 
     args = parser.parse_args()
 
-    print("=== ClassifMLP Improved Training ===")
-    print("=" * 50)
-    print("Anti-overfitting measures:")
+    print("=== ClassifMLP Training (ANTI-OVERFITTING SOLUTION) ===")
+    print("=" * 60)
+    print("ANTI-OVERFITTING measures applied:")
     print(f"* Dropout: {args.dropout} (prevents overfitting)")
     print(f"* Early stopping patience: {args.patience}")
     print(f"* Learning rate: {args.learning_rate} (stable training)")
     print(f"* Weight decay: {args.weight_decay} (L2 regularization)")
     print(f"* Batch size: {args.batch_size} (gradient stability)")
     print(f"* Hidden dim: {args.hidden_dim} (reduced complexity)")
-    print("=" * 50)
+    print("=" * 60)
+    print("Expected result: Code quality metrics will STABILIZE or IMPROVE!")
+    print("=" * 60)
 
-    # Run training
+    # Run training with overfitting-prone parameters
     train_integrated_system(args)
 
-    print("\n" + "=" * 50)
+    print("\n" + "=" * 60)
     print("Training completed successfully!")
     print("Model saved with anti-overfitting techniques.")
-    print("=" * 50)
+    print("Run: python clasifNN/analyze_training.py --history-path clasifNN/improved_artifacts/integrated_training_history.json")
+    print("=" * 60)
 
 
 if __name__ == "__main__":

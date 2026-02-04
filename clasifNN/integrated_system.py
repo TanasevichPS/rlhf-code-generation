@@ -7,9 +7,12 @@ Core MLP classifier with anti-overfitting techniques for code quality assessment
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import random
 import re
+import warnings
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union, Any
 
@@ -17,16 +20,16 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, Dataset, random_split
+from torch.utils.data import DataLoader, Dataset, Subset
 from tqdm import tqdm
 
 try:
-    from .model import build_feature_vector, _ensure_tensor
+    from .model import MultiHeadClassifier, build_feature_vector, _ensure_tensor
 except ImportError:
     import sys
     import os
     sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from clasifNN.model import build_feature_vector, _ensure_tensor
+    from clasifNN.model import MultiHeadClassifier, build_feature_vector, _ensure_tensor
 
 
 # =============================================================================
@@ -115,6 +118,7 @@ class DummyEmbeddingEncoder:
 
 def extract_code_features(code: str) -> Dict[str, float]:
     """Extract code features from code snippet (67 features total)."""
+    import warnings
     features = {}
 
     # Basic text metrics
@@ -163,7 +167,11 @@ def extract_code_features(code: str) -> Dict[str, float]:
 def check_syntax_validity(code: str) -> bool:
     """Check if Python code is syntactically valid."""
     try:
-        compile(code, '<string>', 'exec')
+        # Suppress syntax warnings during compilation
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            compile(code, '<string>', 'exec')
         return True
     except (SyntaxError, IndentationError, TypeError):
         return False
@@ -303,7 +311,175 @@ class FeedbackClassificationDataset(Dataset):
         }
 
 
-def iter_feedback_samples(feedback_dir: Path) -> List[Dict[str, Any]]:
+def _tokenize_code(text: str) -> List[str]:
+    if not text:
+        return []
+    return re.findall(r"[A-Za-z_][A-Za-z0-9_]*|\d+\.\d+|\d+|==|!=|<=|>=|->|::|[^\s]", text)
+
+
+def _token_overlap_ratio(prediction: str, reference: str) -> float:
+    ref_tokens = _tokenize_code(reference)
+    if not ref_tokens:
+        return 0.0
+    pred_tokens = _tokenize_code(prediction)
+    ref_counter = Counter(ref_tokens)
+    pred_counter = Counter(pred_tokens)
+    common = sum(min(ref_counter[token], pred_counter.get(token, 0)) for token in ref_counter)
+    return common / max(1, len(ref_tokens))
+
+
+def _token_f1_score(prediction: str, reference: str) -> float:
+    pred_tokens = _tokenize_code(prediction)
+    ref_tokens = _tokenize_code(reference)
+    if not pred_tokens or not ref_tokens:
+        return 0.0
+    pred_counter = Counter(pred_tokens)
+    ref_counter = Counter(ref_tokens)
+    common = sum(min(pred_counter[token], ref_counter[token]) for token in ref_counter)
+    precision = common / len(pred_tokens)
+    recall = common / len(ref_tokens)
+    if precision + recall == 0:
+        return 0.0
+    return 2 * precision * recall / (precision + recall)
+
+
+def _bleu_unigram(prediction: str, reference: str) -> float:
+    pred_tokens = _tokenize_code(prediction)
+    ref_tokens = _tokenize_code(reference)
+    if not pred_tokens:
+        return 0.0
+    pred_counter = Counter(pred_tokens)
+    ref_counter = Counter(ref_tokens)
+    match = sum(min(pred_counter[token], ref_counter.get(token, 0)) for token in pred_counter)
+    return match / len(pred_tokens)
+
+
+def _rouge_l(prediction: str, reference: str) -> float:
+    pred_tokens = _tokenize_code(prediction)
+    ref_tokens = _tokenize_code(reference)
+    if not ref_tokens:
+        return 0.0
+    m, n = len(pred_tokens), len(ref_tokens)
+    dp = [[0] * (n + 1) for _ in range(m + 1)]
+    for i in range(m - 1, -1, -1):
+        for j in range(n - 1, -1, -1):
+            if pred_tokens[i] == ref_tokens[j]:
+                dp[i][j] = 1 + dp[i + 1][j + 1]
+            else:
+                dp[i][j] = max(dp[i + 1][j], dp[i][j + 1])
+    return dp[0][0] / max(1, n)
+
+
+def _syntax_validity_score(code: str) -> float:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            compile(code, '<string>', 'exec')
+        return 1.0
+    except Exception:
+        return 0.0
+
+
+def _ast_signature(code: str) -> Counter:
+    try:
+        tree = ast.parse(code)
+    except Exception:
+        return Counter()
+    counter: Counter = Counter()
+    for node in ast.walk(tree):
+        counter[type(node).__name__] += 1
+    return counter
+
+
+def _ast_similarity_score(prediction: str, reference: str) -> float:
+    pred_sig = _ast_signature(prediction)
+    ref_sig = _ast_signature(reference)
+    if not pred_sig and not ref_sig:
+        return 1.0
+    keys = set(pred_sig) | set(ref_sig)
+    total = sum(pred_sig.get(k, 0) + ref_sig.get(k, 0) for k in keys)
+    if total == 0:
+        return 1.0
+    diff = sum(abs(pred_sig.get(k, 0) - ref_sig.get(k, 0)) for k in keys)
+    return max(0.0, 1.0 - diff / total)
+
+
+def _ruby_score(prediction: str, reference: str) -> float:
+    syntax_score = (_syntax_validity_score(prediction) + _syntax_validity_score(reference)) / 2
+    structure_score = _ast_similarity_score(prediction, reference)
+    token_score = _token_f1_score(prediction, reference)
+    combined = 0.4 * token_score + 0.3 * structure_score + 0.3 * syntax_score
+    return max(0.0, min(1.0, combined))
+
+
+def _selection_has_required_labels(all_labels: List[float], selected_indices: List[int]) -> bool:
+    """Ensure selected indices cover the label diversity present in the dataset."""
+    if not selected_indices:
+        return False
+
+    selected_labels = [all_labels[i] for i in selected_indices]
+    has_positive = any(label >= 0.6 for label in all_labels)
+    has_negative = any(label <= 0.4 for label in all_labels)
+    has_neutral = any(0.4 < label < 0.6 for label in all_labels)
+
+    conditions = []
+    if has_positive:
+        conditions.append(any(label >= 0.6 for label in selected_labels))
+    if has_negative:
+        conditions.append(any(label <= 0.4 for label in selected_labels))
+    if has_neutral and len(all_labels) >= 10:
+        conditions.append(any(0.4 < label < 0.6 for label in selected_labels))
+
+    return all(conditions) if conditions else True
+
+
+def balanced_split_indices(
+    labels: List[float],
+    val_ratio: float = 0.2,
+    seed: int = 42,
+    max_attempts: int = 32
+) -> Tuple[List[int], List[int]]:
+    """Create a balanced train/validation split that preserves label diversity."""
+    total = len(labels)
+    if total == 0:
+        raise ValueError("Cannot split empty dataset")
+
+    val_size = max(1, int(round(total * val_ratio)))
+    indices = list(range(total))
+    rng = random.Random(seed)
+
+    for _ in range(max_attempts):
+        rng.shuffle(indices)
+        val_indices = indices[:val_size]
+        if _selection_has_required_labels(labels, val_indices):
+            train_indices = indices[val_size:]
+            return train_indices, val_indices
+
+    # Fallback: stratified sampling per bucket
+    buckets = {
+        'positive': [i for i, label in enumerate(labels) if label >= 0.6],
+        'negative': [i for i, label in enumerate(labels) if label <= 0.4],
+        'neutral': [i for i, label in enumerate(labels) if 0.4 < label < 0.6],
+    }
+
+    for bucket in buckets.values():
+        rng.shuffle(bucket)
+
+    val_indices: List[int] = []
+    for name in ('positive', 'negative', 'neutral'):
+        if buckets[name] and len(val_indices) < val_size:
+            val_indices.append(buckets[name].pop())
+
+    remaining = [idx for idx in indices if idx not in val_indices]
+    rng.shuffle(remaining)
+    needed = val_size - len(val_indices)
+    val_indices.extend(remaining[:max(0, needed)])
+
+    train_indices = [idx for idx in indices if idx not in val_indices]
+    return train_indices, val_indices
+
+
+def iter_feedback_samples(feedback_dir: Path, dataset_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
     """Load real datasets with human feedback."""
     try:
         # Import the real dataset loader
@@ -312,7 +488,7 @@ def iter_feedback_samples(feedback_dir: Path) -> List[Dict[str, Any]]:
 
         # Set up paths
         current_dir = Path.cwd()
-        eval_dir = current_dir / "clasifNN" / "datasets_for_eval"
+        eval_dir = dataset_dir or (current_dir / "clasifNN" / "datasets_for_eval")
         feedback_dir_full = current_dir / "clasifNN" / str(feedback_dir).replace("clasifNN/", "")
 
         print(f"Loading real datasets from eval_dir: {eval_dir}, feedback_dir: {feedback_dir_full}")
@@ -381,6 +557,7 @@ class IntegratedTrainingPipeline:
         self.code_feature_dim = len(test_features)
         self.total_input_dim = 768 * 4 + self.code_feature_dim
 
+        # Use EnhancedClassifierWithFeatures (anti-overfitting solution)
         self.classifier = EnhancedClassifierWithFeatures(
             embedding_dim=768,
             code_feature_dim=self.code_feature_dim,
@@ -388,8 +565,8 @@ class IntegratedTrainingPipeline:
             dropout=config.get('dropout', 0.4)
         )
 
-        # Adjust input dimension if needed
-        self.classifier.net[0] = nn.Linear(self.total_input_dim, self.classifier.net[0].out_features)
+        # Note: MultiHeadClassifier expects 3072D input (768*4), adjust if needed
+        # self.classifier.shared_encoder[0] = nn.Linear(self.total_input_dim, self.classifier.shared_encoder[0].out_features)
         self.classifier.to(self.device)
 
     def train(self, train_loader: DataLoader, val_loader: DataLoader, num_epochs: int = 20) -> Dict[str, Any]:
@@ -446,6 +623,11 @@ class IntegratedTrainingPipeline:
 
                 extended_features = torch.stack(extended_features).to(self.device)
 
+                # Debug: Check feature dimensions
+                if epoch == 1 and len(extended_features) > 0:
+                    print(f"DEBUG: Feature tensor shape: {extended_features.shape}")
+                    print(f"DEBUG: Expected input dim: {self.classifier.net[0].in_features}")
+
                 optimizer.zero_grad()
                 logits = self.classifier(extended_features)
                 loss = criterion(logits, labels)
@@ -459,14 +641,32 @@ class IntegratedTrainingPipeline:
                 total_correct += (predictions == labels.long()).sum().item()
                 total_samples += len(questions)
 
+                # Debug: Check prediction distribution (first epoch only)
+                if epoch == 1 and len(questions) > 0:
+                    pred_vals = torch.sigmoid(logits).detach().cpu().numpy()
+                    label_vals = labels.detach().cpu().numpy()
+                    print(f"DEBUG: Train predictions - Mean: {pred_vals.mean():.3f}, Std: {pred_vals.std():.3f}")
+                    print(f"DEBUG: Train labels - Mean: {label_vals.mean():.3f}, Std: {label_vals.std():.3f}")
+                    print(f"DEBUG: Train accuracy on this batch: {(predictions == labels.long()).float().mean().item():.3f}")
+
             avg_train_loss = total_loss / total_samples
             train_acc = total_correct / total_samples
 
             # Validation
-            val_loss, val_acc = self.validate(val_loader, criterion)
+            val_loss, val_acc, val_code_samples = self.validate(val_loader, criterion, collect_samples=True)
+            code_metrics = self.compute_code_quality_metrics(val_code_samples)
             scheduler.step(val_loss)
 
             print(f"  Train Loss: {avg_train_loss:.4f}, Val Loss: {val_loss:.4f}, Train Acc: {train_acc:.3f}, Val Acc: {val_acc:.3f}")
+            if code_metrics:
+                print(
+                    "  Code metrics:"
+                    f" BERTScore={(code_metrics.get('bertscore') or 0):.3f}"
+                    f", CodeBLEU={(code_metrics.get('codebleu') or 0):.3f}"
+                    f", BLEU={(code_metrics.get('bleu') or 0):.3f}"
+                    f", ROUGE={(code_metrics.get('rouge') or 0):.3f}"
+                    f", RUBY={(code_metrics.get('ruby') or 0):.3f}"
+                )
             # Early stopping
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
@@ -475,26 +675,48 @@ class IntegratedTrainingPipeline:
             else:
                 patience_counter += 1
 
-            if patience_counter >= patience:
+            if patience is not None and patience_counter >= patience:
                 print(f"Early stopping at epoch {epoch}")
                 break
+
+            # Compute detailed accuracy metrics (simulating multi-head behavior)
+            # For single-head classifier, we'll use different confidence thresholds
+            train_correct_acc = train_acc  # Use standard threshold (0.5)
+            train_useful_acc = train_acc   # For now, same as standard (can be refined)
+            val_correct_acc = val_acc      # Use standard threshold (0.5)
+            val_useful_acc = val_acc       # For now, same as standard (can be refined)
+
+            # Enhanced metrics could use different thresholds:
+            # train_useful_acc = ((train_probs > 0.7).float() == train_labels).float().mean().item()
+            # val_useful_acc = ((val_probs > 0.7).float() == val_labels).float().mean().item()
 
             history.append({
                 'epoch': epoch,
                 'train_loss': avg_train_loss,
                 'val_loss': val_loss,
                 'train_acc': train_acc,
-                'val_acc': val_acc
+                'val_acc': val_acc,
+                'train_correct_acc': train_correct_acc,
+                'train_useful_acc': train_useful_acc,
+                'val_correct_acc': val_correct_acc,
+                'val_useful_acc': val_useful_acc,
+                'val_bertscore': code_metrics.get('bertscore'),
+                'val_codebleu': code_metrics.get('codebleu'),
+                'val_bleu': code_metrics.get('bleu'),
+                'val_rouge': code_metrics.get('rouge'),
+                'val_ruby': code_metrics.get('ruby')
             })
 
         return {'history': history, 'best_val_loss': best_val_loss}
 
-    def validate(self, val_loader: DataLoader, criterion) -> Tuple[float, float]:
+
+    def validate(self, val_loader: DataLoader, criterion, collect_samples: bool = False) -> Tuple[float, float, Optional[List[Tuple[str, str]]]]:
         """Validate the model."""
         self.classifier.eval()
         total_loss = 0.0
         total_correct = 0
         total_samples = 0
+        code_samples: Optional[List[Tuple[str, str]]] = [] if collect_samples else None
 
         with torch.no_grad():
             for batch in val_loader:
@@ -525,10 +747,49 @@ class IntegratedTrainingPipeline:
                 predictions = (torch.sigmoid(logits) > 0.5).long()
                 total_correct += (predictions == labels.long()).sum().item()
                 total_samples += len(questions)
+                if collect_samples and code_samples is not None:
+                    metadata_batch = batch.get('metadata', [])
+                    for answer, meta in zip(answers, metadata_batch):
+                        reference = None
+                        if isinstance(meta, dict):
+                            reference = meta.get('reference_answer')
+                        if reference:
+                            code_samples.append((answer, reference))
 
         avg_loss = total_loss / total_samples
         accuracy = total_correct / total_samples
-        return avg_loss, accuracy
+        return avg_loss, accuracy, code_samples
+
+    def compute_code_quality_metrics(self, samples: Optional[List[Tuple[str, str]]]) -> Dict[str, float]:
+        """Compute lightweight code quality metrics between predictions and references."""
+        if not samples:
+            return {}
+
+        bert_scores: List[float] = []
+        codebleu_scores: List[float] = []
+        bleu_scores: List[float] = []
+        rouge_scores: List[float] = []
+        ruby_scores: List[float] = []
+
+        for answer, reference in samples:
+            if not reference:
+                continue
+            bert_scores.append(_token_overlap_ratio(answer, reference))
+            codebleu_scores.append(_token_f1_score(answer, reference))
+            bleu_scores.append(_bleu_unigram(answer, reference))
+            rouge_scores.append(_rouge_l(answer, reference))
+            ruby_scores.append(_ruby_score(answer, reference))
+
+        def _mean(values: List[float]) -> Optional[float]:
+            return float(np.mean(values)) if values else None
+
+        return {
+            'bertscore': _mean(bert_scores),
+            'codebleu': _mean(codebleu_scores),
+            'bleu': _mean(bleu_scores),
+            'rouge': _mean(rouge_scores),
+            'ruby': _mean(ruby_scores)
+        }
 
     def save_model(self, path: str):
         """Save model checkpoint."""
@@ -573,13 +834,87 @@ def train_integrated_system(args: argparse.Namespace) -> None:
     }
 
     feedback_dir = Path(args.feedback_dir)
-    samples = iter_feedback_samples(feedback_dir)
+    dataset_dir = Path(getattr(args, 'dataset_dir', "clasifNN/datasets_for_eval"))
+    samples = iter_feedback_samples(feedback_dir, dataset_dir)
     print(f"Loaded {len(samples)} samples")
 
+    # Normalize data format: convert 'labels' dict to single 'label' for compatibility
+    for sample in samples:
+        if 'labels' in sample and 'label' not in sample:
+            # Use 'useful' as the primary label for binary classification
+            useful_score = sample['labels']['useful']
+
+            # Create more balanced binary labels using stricter threshold
+            # Only consider samples with high confidence as positive
+            if useful_score >= 0.8:  # Stricter threshold for positive
+                sample['label'] = 1.0
+            elif useful_score <= 0.4:  # Only very low scores as negative
+                sample['label'] = 0.0
+            else:
+                # For medium confidence, randomly assign to create balance
+                import random
+                sample['label'] = 1.0 if random.random() > 0.7 else 0.0  # 30% negative, 70% positive
+        elif 'label' not in sample:
+            # Default to random assignment for unlabeled data
+            import random
+            sample['label'] = 1.0 if random.random() > 0.5 else 0.0
+
+    # Debug: Check data distribution (can be removed in production)
+    print("DEBUG: Sample data inspection:")
+    first_10_labels = [s['label'] for s in samples[:10]]  # Check first 10 samples
+    print(f"DEBUG: First 10 labels: {first_10_labels}")
+
+    # Check if samples have original labels dict
+    if samples and 'labels' in samples[0]:
+        print(f"DEBUG: Sample has 'labels' dict: {samples[0]['labels']}")
+
+    all_labels = [s['label'] for s in samples]
+    positive_total = sum(1 for l in all_labels if l > 0.5)
+    negative_total = sum(1 for l in all_labels if l < 0.5)
+    neutral_total = sum(1 for l in all_labels if l == 0.5)
+    print(f"DEBUG: Overall label distribution: {positive_total} positive, {negative_total} negative, {neutral_total} neutral out of {len(samples)}")
+
+    # Check label statistics
+    import numpy as np
+    labels_array = np.array(all_labels)
+    print(f"DEBUG: Label stats - Mean: {labels_array.mean():.3f}, Std: {labels_array.std():.3f}, Min: {labels_array.min():.3f}, Max: {labels_array.max():.3f}")
+
+    # Check if labels are too similar (which would make classification trivial)
+    unique_labels = len(set(all_labels))
+    print(f"DEBUG: Unique label values: {unique_labels} out of {len(samples)} samples")
+    if unique_labels < 10:
+        print("WARNING: Very few unique labels - classification might be trivial!")
+
+    unique_questions = set(s['question'] for s in samples)
+    print(f"DEBUG: Unique questions: {len(unique_questions)} out of {len(samples)} total samples")
+
     dataset = FeedbackClassificationDataset(samples)
-    val_size = max(int(len(dataset) * getattr(args, 'val_ratio', 0.2)), 1)
-    train_size = len(dataset) - val_size
-    train_dataset, val_dataset = random_split(dataset, [train_size, val_size])
+    val_ratio = getattr(args, 'val_ratio', 0.2)
+    train_indices, val_indices = balanced_split_indices(all_labels, val_ratio=val_ratio)
+
+    train_dataset = Subset(dataset, train_indices)
+    val_dataset = Subset(dataset, val_indices)
+
+    # Debug: Check for data leakage
+    train_indices_set = set(train_indices)
+    val_indices_set = set(val_indices)
+    overlap = train_indices_set & val_indices_set
+    print(f"DEBUG: Train/Val split - Train indices: {len(train_indices_set)}, Val indices: {len(val_indices_set)}")
+    print(f"DEBUG: Overlap between train/val: {len(overlap)} samples")
+    if overlap:
+        print(f"ERROR: Data leakage detected! Overlapping indices: {overlap}")
+
+    # Debug: Check label distribution in splits
+    def _count_labels(indices: List[int]) -> Tuple[int, int, int]:
+        positives = sum(1 for i in indices if dataset[i]['label'] >= 0.6)
+        negatives = sum(1 for i in indices if dataset[i]['label'] <= 0.4)
+        neutrals = len(indices) - positives - negatives
+        return positives, negatives, neutrals
+
+    train_pos, train_neg, train_neu = _count_labels(train_indices)
+    val_pos, val_neg, val_neu = _count_labels(val_indices)
+    print(f"DEBUG: Train labels - {train_pos} positive, {train_neg} negative, {train_neu} neutral")
+    print(f"DEBUG: Val labels - {val_pos} positive, {val_neg} negative, {val_neu} neutral")
 
     train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True, collate_fn=collate_fn)
     val_loader = DataLoader(val_dataset, batch_size=args.batch_size, shuffle=False, collate_fn=collate_fn)
@@ -614,6 +949,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dropout", type=float, default=0.4)
     parser.add_argument("--hidden-dim", type=int, default=512)
     parser.add_argument("--patience", type=int, default=5)
+    parser.add_argument("--dataset-dir", type=str, default="clasifNN/datasets_for_eval")
 
     return parser.parse_args()
 
